@@ -122,6 +122,96 @@ Motion은 별도 After Effects 데이터 경로이므로 위 컴포넌트 경로
 
 3월 글의 “로컬 실행이므로 데이터가 나가지 않는다”는 설명은 일반화할 수 없다. MCP 브리지가 로컬이어도 선택한 모델·에이전트의 추론 경로에 따라 데이터 전송 여부가 달라진다. 도입 때 별도로 확인해야 한다.
 
+
+## 코드로 따라가기: 관측값·해석·충돌을 분리한다
+
+> **교육용 재구성 코드이며 uSpec 실제 JSON 스키마/함수가 아니다.** [S2–S4]의 개념을 축소했다. 실제 공개 코드 경로는 출처에 있다. AI 해석 결과는 fixture로 넣었으며 Figma·LLM을 호출하지 않는다.
+
+### 1. 원자료와 분야별 해석을 따로 둔다
+
+```js
+const base = {
+  component: 'ReasoningNudge', nodeId: '120:45',
+  variants: [
+    { nodeId: '120:46', state: 'rest', token: 'text.primary' },
+    { nodeId: '120:47', state: 'disabled', token: 'text.disabled' },
+  ],
+};
+// API 단계에서 만들었다고 가정한 공통 어휘
+const api = { states: ['rest', 'disabled'] };
+// 분야별 AI 해석 결과를 미리 적어 둔 fixture
+const structure = { states: ['rest', 'disabled'], gap: 8 };
+const colors = { default: 'text.primary', disabled: 'text.secondary' };
+// 사람이 승인한 동의어 규칙이라는 가정
+const aliases = { default: 'rest' };
+
+function reconcile(base, api, structure, colors) {
+  const changes = [], gaps = [];
+  const normalized = Object.fromEntries(Object.entries(colors).map(([s, v]) => {
+    const name = aliases[s] ?? s;
+    if (name !== s) changes.push({ from: s, to: name });
+    return [name, v];
+  }));
+  for (const variant of base.variants) {
+    const state = variant.state;
+    if (!api.states.includes(state) || !structure.states.includes(state)) {
+      gaps.push({ kind: 'coverage', state, nodeId: variant.nodeId });
+    }
+    if (normalized[state] === undefined) {
+      gaps.push({ kind: 'coverage', field: 'color', state });
+    } else if (normalized[state] !== variant.token) {
+      gaps.push({ kind: 'semantic-conflict', state, nodeId: variant.nodeId,
+        observed: variant.token, interpreted: normalized[state] });
+    }
+  }
+  return { component: base.component, changes, knownGaps: gaps,
+    status: gaps.length ? 'needs-review' : 'ready' };
+}
+const contract = reconcile(base, api, structure, colors);
+console.log(JSON.stringify(contract, null, 2));
+if (contract.status !== 'ready') console.log('명세 출력 중단: 미해결 항목 확인');
+```
+
+### 2. Node.js 실행 결과
+
+```json
+{
+  "component": "ReasoningNudge",
+  "changes": [{ "from": "default", "to": "rest" }],
+  "knownGaps": [{
+    "kind": "semantic-conflict",
+    "state": "disabled",
+    "nodeId": "120:47",
+    "observed": "text.disabled",
+    "interpreted": "text.secondary"
+  }],
+  "status": "needs-review"
+}
+```
+
+- default/rest는 승인한 동의어 규칙으로 이름을 맞추고 기록한다.
+- disabled의 두 토큰은 의미가 다르므로 다수결로 하나를 고르지 않는다. nodeId로 돌아가 확인한다.
+- 이 데모는 gap 하나라도 있으면 중단하는 단순 정책이다. 실제 uSpec의 분류·임계값·재시도 전체를 재현한 것이 아니다.
+- 접근성·캐시·리트라이·추가 variant 탐지·렌더링은 생략했다. 이 작은 검사만으로 완전성을 보장하지 않는다.
+
+### 3. 검토 후 만들어질 가이드 예
+
+원자료가 맞고 색상 해석이 틀렸다고 확인한 뒤 수정하면 다음 가이드를 만들 수 있다. 이것은 실제 uSpec 출력이 아닌 설명용이다.
+
+```md
+# ReasoningNudge
+- 상태: rest / disabled
+- 간격: 8
+- rest 텍스트: text.primary
+- disabled 텍스트: text.disabled
+- 근거: Figma node 120:46, 120:47
+- 미확인: 어떤 추천 유형에서 보여야 하는가?
+```
+
+마지막 줄이 핵심이다. Figma variant를 정확히 읽어도 **다섯 추천 유형 모두에 적용할지, 특정 XPC에서는 제외할지**는 알 수 없다. PRD·호출 코드·실험 설정 등 다른 근거가 필요하다.
+
+원희의 full spec에 적용한다면 거대한 JSON 자체보다 각 값의 **관측 / 해석 / 미해결**을 구분하는 데 의미가 있다. 현재 단순 스킬에는 근거 링크와 미해결 표시만 먼저 가져올 수도 있다.
+
 ## 출처
 - S1: [Uber 공식 글, 2026-03-11](https://www.uber.com/us/en/blog/automate-design-specs/)
 - S2: [README — 조사 기준 커밋](https://github.com/redongreen/uSpec/blob/1e25e9b8bc2e694689ba0489594f38807a341f14/README.md)
