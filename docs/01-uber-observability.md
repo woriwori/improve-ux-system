@@ -88,6 +88,79 @@ YouTube의 공개 스크립트에서 아래 구간을 직접 확인했다. 자�
 
 그러나 캡처로 확인한 화면은 Figma 레이어 JSON diff용 as-is가 아니다. 이 방식은 기준 화면 확인 문제를 줄이며 편집 가능한 디자인 자산 문제는 남긴다.
 
+
+## 코드로 따라가기: 실행된 UI를 검사한다
+
+> **교육용 재구성 코드이며 Uber 실제 소스가 아니다.** [U1]의 UI 트리 순회와 컴포넌트 식별 개념을 JavaScript로 표현했다. 집계 기준·XPC 메타데이터는 작성자 제안이다. 아래 JS 블록은 Node.js에서 실행할 수 있다.
+
+### 입력과 처리
+
+입력은 소스 파일 목록이 아니라 **현재 열린 패널의 UI 트리**다. 실제로는 플랫폼별 어댑터가 이 데이터를 만들어야 한다.
+
+```js
+const context = {
+  page: 'campaign-edit', panel: 'budget-shortage',
+  build: 'demo-42', experiment: 'reasoning-treatment',
+};
+const root = {
+  id: 'panel', component: 'Panel', children: [
+    { id: 'title', component: 'DSText', children: [] },
+    { id: 'reason', component: 'CustomReasoningBox', children: [] },
+    { id: 'apply', component: 'DSButton', children: [] },
+  ],
+};
+const registry = {
+  Panel: 'container', DSText: 'system',
+  DSButton: 'system', CustomReasoningBox: 'custom',
+};
+function inspect(node, rows = []) {
+  // 자식을 먼저 방문하는 postorder 순회
+  for (const child of node.children) inspect(child, rows);
+  const kind = registry[node.component] ?? 'unknown';
+  if (kind !== 'container') {
+    rows.push({ nodeId: node.id, component: node.component, kind });
+  }
+  return rows;
+}
+const rows = inspect(root);
+const system = rows.filter(x => x.kind === 'system').length;
+const custom = rows.filter(x => x.kind === 'custom').length;
+console.log(JSON.stringify({
+  ...context, rows,
+  systemShare: system + custom ? system / (system + custom) : null,
+  unknownCount: rows.filter(x => x.kind === 'unknown').length,
+}, null, 2));
+```
+
+### 출력과 의미
+
+```json
+{
+  "page": "campaign-edit",
+  "panel": "budget-shortage",
+  "build": "demo-42",
+  "experiment": "reasoning-treatment",
+  "rows": [
+    { "nodeId": "title", "component": "DSText", "kind": "system" },
+    { "nodeId": "reason", "component": "CustomReasoningBox", "kind": "custom" },
+    { "nodeId": "apply", "component": "DSButton", "kind": "system" }
+  ],
+  "systemShare": 0.6666666666666666,
+  "unknownCount": 0
+}
+```
+
+1. Panel 래퍼는 분모에서 뺀다. 내부 wrapper까지 세면 비율이 왜곡되기 때문이다.
+2. 알려진 컴포넌트만 system/custom으로 분류한다. 모르는 것은 unknown으로 남긴다.
+3. 2/3은 **이 예시의 집계 기준**이다. Uber의 점수 공식이나 UX 품질 점수가 아니다.
+4. custom은 오류 확정이 아니라 검토할 후보다. 의도된 예외일 수 있다.
+
+원희의 스코프 트리가 “어디에서 쓰일 수 있는가”를 알려준다면, 이 결과는 “이 빌드·조건에서 실제로 무엇이 렌더링됐는가”를 기록한다. 두 자료를 연결하려면 식별자를 맞춰야 한다.
+
+### 실제 연결에 필요한 작업
+
+React DOM에는 React 컴포넌트 이름이 자동으로 남지 않는다. 테스트용 식별 속성이나 별도 계측이 필요하다. Portal·iframe·가상화·숨긴 요소·중첩 컴포넌트의 집계 규칙도 정해야 한다. 이 코드는 XPC 조합 생성이나 Figma 복원을 하지 않는다. **이미 실행된 화면을 관측하는 부분**만 보여준다.
+
 ## 출처
 - U1: [Uber, How to Measure Design System at Scale, 2024-09-24](https://www.uber.com/kr/en/blog/design-system-at-scale/) — 공식 기술 설명·실적·이미지.
 - U2: [영상 공개 챕터, 2025-05-16](https://designsystems.media/video/deep-dive-into-ubers-design-systems/) — 영상 탐색용 보조 자료.
