@@ -70,6 +70,88 @@ YouTube에서도 Airshots·Airbnb·Luke Carter 조합으로 검색했으나, 이
 
 첫 실험의 성공 기준은 캡처 수가 아니라 **올바른 현재 화면을 식별하는 시간이 감소했는가**다. 편집 가능한 Figma 원본 확보와 JSON diff 자동화는 별도의 성공 기준으로 남겨야 한다.
 
+
+## 코드로 따라가기: 캡처를 수집해 조건으로 찾는다
+
+> **교육용 재구성 코드이며 Airbnb 실제 소스가 아니다.** [A2]의 흐름 실행 → 이미지·메타데이터 → 검색을 축소했다. Airbnb의 비공개 테스트 문법이나 API를 복원한 것이 아니다.
+
+### 입력: 수집할 상태 목록
+
+모든 가능한 조합 대신 지원할 상태를 정한다. 아래는 설명용 세 유형이며 실제 다섯 유형·실험 값은 제품 기준으로 채워야 한다.
+
+```js
+const scenarios = [
+  { panel: 'lower-troas', experiment: 'control', locale: 'ko' },
+  { panel: 'seasonal-demand', experiment: 'control', locale: 'ko' },
+  { panel: 'budget-shortage', experiment: 'treatment', locale: 'ko' },
+];
+async function collect(scenarios, driver, build) {
+  const records = [];
+  for (const scenario of scenarios) {
+    try {
+      await driver.prepare(scenario);
+      await driver.openRecommendation(scenario.panel);
+      await driver.waitUntilReady();
+      const imagePath = await driver.capture(scenario);
+      records.push({ ...scenario, build, imagePath,
+        status: 'captured', capturedAt: new Date().toISOString() });
+    } catch (error) {
+      records.push({ ...scenario, build, status: 'failed', error: String(error) });
+    }
+  }
+  return records;
+}
+// 실행 순서를 확인하는 가짜 어댑터. 실제 PNG를 생성하지 않는다.
+const demoDriver = {
+  prepare: async s => console.log('상태 초기화:', s),
+  openRecommendation: async panel => console.log('패널 열기:', panel),
+  waitUntilReady: async () => {},
+  capture: async s => `/captures/${s.panel}-${s.experiment}.png`,
+};
+function findScreens(records, query) {
+  return records.filter(row =>
+    Object.entries(query).every(([key, value]) => row[key] === value));
+}
+(async () => {
+  const records = await collect(scenarios, demoDriver, 'demo-42');
+  console.log(JSON.stringify(findScreens(records, {
+    panel: 'budget-shortage', experiment: 'treatment',
+    build: 'demo-42', status: 'captured',
+  }), null, 2));
+})();
+```
+
+Node.js로 실행하면 마지막 출력에 아래 레코드 하나가 나온다. capturedAt은 실행 시각이고 imagePath는 가짜 어댑터가 만든 문자열이다.
+
+```json
+{
+  "panel": "budget-shortage",
+  "experiment": "treatment",
+  "locale": "ko",
+  "build": "demo-42",
+  "imagePath": "/captures/budget-shortage-treatment.png",
+  "status": "captured",
+  "capturedAt": "<실행 시각>"
+}
+```
+
+### 진짜 구현 비용은 driver에 있다
+
+| 메서드 | 제품에 연결할 작업 | 없을 때 생기는 문제 |
+|---|---|---|
+| prepare | 계정·데이터·실험 상태 초기화 | 앞선 시나리오의 상태가 섞임 |
+| openRecommendation | 해당 넛지를 찾아 패널 열기 | 다른 유형의 화면을 수집 |
+| waitUntilReady | API 완료·로딩 종료·이미지 표시 확인 | 로딩 화면을 정상 캡처로 저장 |
+| capture | 스크린샷 생성·저장소 업로드 | 검색 결과에 실제 이미지가 없음 |
+
+이 샘플은 수집기를 이해하기 위한 것이므로 Node.js만으로 실행되지만, 실제 연결에는 기존 E2E 도구·QA 환경 등이 필요하다. **검색 함수보다 상태에 안정적으로 진입하는 작업이 더 어렵다.**
+
+### 디자이너가 사용하는 방식
+
+“예산 부족 / treatment / 현재 배포 빌드”로 검색하면 이미 수집된 화면을 본다. 결과가 0이면 “이 UI는 없다”가 아니라 “이 조건의 성공한 캡처가 없다”로 표시해야 한다. 실패 기록을 보존하는 이유다.
+
+이 방식은 모든 컴포넌트의 Storybook을 전제로 하지 않는다. 대신 지원할 실제 상태로 진입할 수 있어야 한다. 수집 담당자의 유지 비용과 디자이너의 탐색 시간 절감을 함께 계산해야 한다. 캡처는 Figma 레이어 JSON의 대체물이 아니다.
+
 ## 출처
 
 - A1: [Airbnb Design, The Way We Build, 2016-06-29](https://medium.com/airbnb-design/the-way-we-build-511b713c2c7b)
