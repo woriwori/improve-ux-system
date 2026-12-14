@@ -87,6 +87,91 @@ npx @atlaskit/ads-cli search button --json
 - AI 문서 갱신의 승인 정책·오류율·유지 인력은 확인되지 않았다.
 - 구조화 지식이 코드와 함께 있다는 사실만으로 실제 제품 정책까지 항상 최신이라고 보장되지는 않는다.
 
+
+## 코드로 따라가기: AI에게 지식과 수정 위치를 제공한다
+
+> **교육용 재구성 코드이며 Atlassian 실제 스키마/내부 코드가 아니다.** [T1–T3]의 템플릿·구조화 지식·공유 조회 로직을 추천 패널 예시로 옮겼다. API·패키지 이름은 가상이다.
+
+### 1. 입력: 컴포넌트의 사용법을 구조화한다
+
+```js
+const catalog = [{
+  id: 'ReasoningNudge', sourceRevision: 'demo-42',
+  importPath: '@example/ads-ui', exportName: 'ReasoningNudge',
+  keywords: ['reasoning', '추천 근거', '넛지'],
+  props: {
+    text: { type: 'string', required: true },
+    tone: { type: 'neutral | info', required: false },
+  },
+  placement: { container: 'RecommendationPanel', slot: 'after-summary' },
+  constraints: [
+    '추천 근거가 없으면 렌더링하지 않는다',
+    '적용 버튼의 기존 이벤트 처리는 변경하지 않는다',
+  ],
+  evidence: { file: 'src/ui/ReasoningNudge.tsx', symbol: 'ReasoningNudge' },
+}];
+function searchKnowledge(query) {
+  const q = query.trim().toLowerCase();
+  if (!q) return [];
+  return catalog.filter(item => [item.id, ...item.keywords]
+    .some(word => word.toLowerCase().includes(q)));
+}
+// 실제 MCP 등록·CLI 파싱은 생략. 같은 원본과 조회 함수를 공유한다.
+const cliHandler = query => JSON.stringify(searchKnowledge(query), null, 2);
+const mcpHandler = ({ query }) => ({ items: searchKnowledge(query) });
+console.log(cliHandler('추천 근거'));
+console.log(mcpHandler({ query: 'reasoning' }).items[0].placement);
+```
+
+Node.js에서 실행할 수 있다. 첫 출력은 catalog 항목 하나이고, 두 번째는 다음 값이다.
+
+```json
+{ "container": "RecommendationPanel", "slot": "after-summary" }
+```
+
+AI가 받는 정보는 “컴포넌트가 있음”을 넘어 import 경로·props·삽입 위치·제약·근거다. **placement와 constraints는 담당자가 검토한 규칙이 있다는 가정**이다. 코드에서 항상 자동 추출 가능한 사실은 아니다. 모르는 값을 AI가 확정하면 새로운 부정확한 SSOT가 된다.
+
+### 2. 코드 템플릿이 변경 위치를 제공한다
+
+아래 TSX는 설명용으로, React와 사내 컴포넌트가 있어야 실행할 수 있다. 위 JS와 독립된 조각이다.
+
+```tsx
+type Recommendation = {
+  kind: string;
+  summary: string;
+  reasoning?: string;
+};
+function RecommendationPanel({ recommendation, onApply }: {
+  recommendation: Recommendation;
+  onApply: () => void;
+}) {
+  return (
+    <SidePanel>
+      <Summary text={recommendation.summary} />
+      {/* 여러 유형이 공유하는 검토된 삽입 위치 */}
+      {recommendation.reasoning?.trim() && (
+        <ReasoningNudge text={recommendation.reasoning} tone="info" />
+      )}
+      <ApplyButton onClick={onApply} />
+    </SidePanel>
+  );
+}
+```
+
+reasoning이 있는 유형은 같은 위치에 UI가 생긴다. 다만 **다섯 유형이 실제로 이 템플릿을 사용하는지 먼저 확인**해야 한다. 별도 패널을 사용하는 유형은 이 코드만으로 변경되지 않는다. 또 이 신규 필드를 각 추천 데이터에 채우는 작업은 별도다.
+
+### 3. 갱신 비용은 어떻게 생기는가
+
+text prop이 content로 바뀌었는데 catalog를 안 바꾸면 AI는 또 틀린 코드를 만든다. 다음은 작성자의 적용 제안이다.
+
+1. 코드 변경에서 관련 catalog 항목을 찾는다.
+2. AI가 지식 갱신안을 만든다.
+3. 타입 검사·사용 예제 빌드·담당자 리뷰로 검증한다.
+4. 승인된 원본에서 CLI/MCP/문서를 함께 배포한다.
+5. 동일 구현 과제로 정확도·시간을 비교한다.
+
+원희의 스킬이 매번 코드를 새로 탐색한다면 이 방식은 반복되는 사용법 추론을 줄인다. 대신 최신성 유지 비용이 생기므로 처음부터 모든 페이지보다 자주 쓰는 공통 컴포넌트로 제한할 수 있다.
+
 ## 출처
 
 - T0: [ADS 문서 통합, 2020-08-11](https://community.developer.atlassian.com/t/our-new-home-for-atlassian-design-system/40698)
